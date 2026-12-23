@@ -1,0 +1,145 @@
+// Typed choices read from a sequence of bytes, and the edits applied to it. The
+// behaviour shared with FuzzedDataProvider.h of LLVM at llvmorg-19.1.0
+// (compiler-rt/include/fuzzer) is a request for more bytes than are left giving
+// what is left (ConsumeBytes, ConsumeRemainingBytes); that shared with
+// src/unstructured.rs of arbitrary v1.4.1 is a boolean taken from the lowest bit.
+import std.debug.assert;
+import std.process.panic;
+import fuzz.core;
+
+@@test
+def integers_are_little_endian_and_consumed_in_order(): unit {
+    let bytes: vector u8 = [0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xFF];
+    let input: mutable fuzz_input = new_fuzz_input(&bytes);
+    assert(fuzz_remaining(&input) == 8);
+    match fuzz_u8(&mutable input) with | option.some(v) -> { assert(v == 0x12); } | option.none -> { assert(false); };
+    match fuzz_u16(&mutable input) with | option.some(v) -> { assert(v == 0x5634); } | option.none -> { assert(false); };
+    match fuzz_u32(&mutable input) with | option.some(v) -> { assert(v == 0xDEBC9A78); } | option.none -> { assert(false); };
+    assert(fuzz_remaining(&input) == 1);
+    // One byte left is not enough for either of these, and is not consumed.
+    match fuzz_u16(&mutable input) with | option.some(_) -> { assert(false); } | option.none -> { };
+    match fuzz_u32(&mutable input) with | option.some(_) -> { assert(false); } | option.none -> { };
+    assert(fuzz_remaining(&input) == 1);
+    match fuzz_bool(&mutable input) with | option.some(v) -> { assert(v); } | option.none -> { assert(false); };
+    match fuzz_u8(&mutable input) with | option.some(_) -> { assert(false); } | option.none -> { };
+    match fuzz_bool(&mutable input) with | option.some(_) -> { assert(false); } | option.none -> { };
+}
+
+@@test
+def booleans_use_the_lowest_bit(): unit {
+    let bytes: vector u8 = [0, 1, 2, 3, 0xFE, 0xFF];
+    let input: mutable fuzz_input = new_fuzz_input(&bytes);
+    for i in 0..6 {
+        match fuzz_bool(&mutable input) with
+        | option.some(v) -> { assert(v == (i % 2 == 1)); }
+        | option.none -> { assert(false); };
+    };
+}
+
+@@test
+def a_bounded_integer_is_below_its_limit(): unit {
+    let bytes: vector u8 = [0xFF, 0xFF, 0xFF, 0xFF, 7, 0, 0, 0, 9, 0, 0, 0, 1, 2];
+    let input: mutable fuzz_input = new_fuzz_input(&bytes);
+    // A limit of 0 has no value below it and consumes nothing.
+    match fuzz_below(&mutable input, 0) with | option.some(_) -> { assert(false); } | option.none -> { };
+    assert(fuzz_remaining(&input) == 14);
+    match fuzz_below(&mutable input, 10) with | option.some(v) -> { assert(v == 5); } | option.none -> { assert(false); };
+    match fuzz_below(&mutable input, 1) with | option.some(v) -> { assert(v == 0); } | option.none -> { assert(false); };
+    match fuzz_below(&mutable input, 18446744073709551615) with | option.some(v) -> { assert(v == 9); } | option.none -> { assert(false); };
+    match fuzz_below(&mutable input, 10) with | option.some(_) -> { assert(false); } | option.none -> { };
+    assert(fuzz_remaining(&input) == 2);
+}
+
+@@test
+def bytes_stop_at_the_end_of_the_input(): unit {
+    let bytes: vector u8 = [1, 2, 3, 4, 5, 6];
+    let input: mutable fuzz_input = new_fuzz_input(&bytes);
+    assert(fuzz_bytes(&mutable input, 2) == [1 as u8, 2]);
+    assert(length(fuzz_bytes(&mutable input, 0)) == 0);
+    assert(fuzz_bytes(&mutable input, 100) == [3 as u8, 4, 5, 6]);
+    assert(length(fuzz_bytes(&mutable input, 100)) == 0);
+    let again: mutable fuzz_input = new_fuzz_input(&bytes);
+    assert(fuzz_bytes(&mutable again, 1) == [1 as u8]);
+    assert(fuzz_remainder(&mutable again) == [2 as u8, 3, 4, 5, 6]);
+    assert(length(fuzz_remainder(&mutable again)) == 0);
+    assert(fuzz_remaining(&again) == 0);
+}
+
+@@test
+def an_empty_input_gives_nothing(): unit {
+    let bytes: vector u8 = [];
+    let input: mutable fuzz_input = new_fuzz_input(&bytes);
+    assert(fuzz_remaining(&input) == 0);
+    match fuzz_u8(&mutable input) with | option.some(_) -> { assert(false); } | option.none -> { };
+    match fuzz_below(&mutable input, 5) with | option.some(_) -> { assert(false); } | option.none -> { };
+    assert(length(fuzz_bytes(&mutable input, 5)) == 0);
+    assert(length(fuzz_remainder(&mutable input)) == 0);
+}
+
+@@test
+def flipping_a_bit_twice_restores_the_bytes(): unit {
+    let bytes: vector u8 = [0x00, 0xFF, 0x0F];
+    assert(fuzz_flip_bit(&bytes, 0) == [0x01 as u8, 0xFF, 0x0F]);
+    assert(fuzz_flip_bit(&bytes, 7) == [0x80 as u8, 0xFF, 0x0F]);
+    assert(fuzz_flip_bit(&bytes, 8) == [0x00 as u8, 0xFE, 0x0F]);
+    // The position wraps around the input.
+    assert(fuzz_flip_bit(&bytes, 24) == [0x01 as u8, 0xFF, 0x0F]);
+    for k in 0..24 {
+        let flipped: vector u8 = fuzz_flip_bit(&bytes, k as uint);
+        assert(flipped != bytes);
+        assert(fuzz_flip_bit(&flipped, k as uint) == bytes);
+    };
+    let empty: vector u8 = [];
+    assert(length(fuzz_flip_bit(&empty, 3)) == 0);
+}
+
+@@test
+def one_byte_is_replaced(): unit {
+    let bytes: vector u8 = [1, 2, 3];
+    assert(fuzz_replace_byte(&bytes, 0, 9) == [9 as u8, 2, 3]);
+    assert(fuzz_replace_byte(&bytes, 2, 9) == [1 as u8, 2, 9]);
+    // A position past the end changes nothing.
+    assert(fuzz_replace_byte(&bytes, 3, 9) == bytes);
+}
+
+@@test
+def a_range_is_deleted(): unit {
+    let bytes: vector u8 = [1, 2, 3, 4, 5];
+    assert(fuzz_delete_range(&bytes, 1, 2) == [1 as u8, 4, 5]);
+    assert(fuzz_delete_range(&bytes, 0, 0) == bytes);
+    assert(length(fuzz_delete_range(&bytes, 0, 5)) == 0);
+    assert(fuzz_delete_range(&bytes, 3, 100) == [1 as u8, 2, 3]);
+    assert(fuzz_delete_range(&bytes, 5, 1) == bytes);
+    // A fuzzer asks for any count: the end of the range is the end of the input,
+    // not a sum that overflows.
+    assert(fuzz_delete_range(&bytes, 3, 18446744073709551615) == [1 as u8, 2, 3]);
+    assert(fuzz_delete_range(&bytes, 18446744073709551615, 18446744073709551615) == bytes);
+}
+
+@@test
+def bytes_are_inserted(): unit {
+    let bytes: vector u8 = [1, 2, 3];
+    let added: vector u8 = [8, 9];
+    let empty: vector u8 = [];
+    assert(fuzz_insert_bytes(&bytes, 0, &added) == [8 as u8, 9, 1, 2, 3]);
+    assert(fuzz_insert_bytes(&bytes, 2, &added) == [1 as u8, 2, 8, 9, 3]);
+    assert(fuzz_insert_bytes(&bytes, 3, &added) == [1 as u8, 2, 3, 8, 9]);
+    assert(fuzz_insert_bytes(&bytes, 99, &added) == [1 as u8, 2, 3, 8, 9]);
+    assert(fuzz_insert_bytes(&bytes, 1, &empty) == bytes);
+    assert(fuzz_insert_bytes(&empty, 1, &added) == added);
+}
+
+@@test
+def the_same_bytes_give_the_same_choices(): unit {
+    let bytes: mutable vector u8 = [];
+    for i in 0..40 { append(bytes, ((i * 37 + 11) % 256) as u8); };
+    let a: mutable fuzz_input = new_fuzz_input(&bytes);
+    let b: mutable fuzz_input = new_fuzz_input(&bytes);
+    for _ in 0..10 {
+        let first: uint;
+        match fuzz_below(&mutable a, 1000) with | option.some(v) -> { first := v; } | option.none -> { panic("too few bytes"); };
+        match fuzz_below(&mutable b, 1000) with | option.some(v) -> { assert(v == first); } | option.none -> { assert(false); };
+        assert(first < 1000);
+    };
+    assert(fuzz_remaining(&a) == 0);
+}
