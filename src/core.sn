@@ -1,4 +1,4 @@
-استورد المكتبة.بايتات.مؤشر;
+استورد المكتبة.دخ.مؤشر;
 
 // Deterministic fuzz-data provider. Coverage instrumentation and corpus
 // scheduling belong to compiler/tooling; this module only maps an input byte

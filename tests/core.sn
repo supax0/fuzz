@@ -3,8 +3,7 @@
 // (compiler-rt/include/fuzzer) is a request for more bytes than are left giving
 // what is left (ConsumeBytes, ConsumeRemainingBytes); that shared with
 // src/unstructured.rs of arbitrary v1.4.1 is a boolean taken from the lowest bit.
-import std.debug.assert;
-import std.process.panic;
+import std.panicking;
 import fuzz.core;
 
 @@test
